@@ -1,0 +1,3 @@
+language: en # portuguese: pt, english: en
+balance-multiplier: 1000 # How many numbers will the money go up or down
+balance-prefix: "$"

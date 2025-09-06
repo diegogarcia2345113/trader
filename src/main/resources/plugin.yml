@@ -1,0 +1,16 @@
+name: Trader
+version: '1.0.0'
+main: me.f4dev.trader.Trader
+api-version: '1.21'
+authors: [ imf4ll ]
+description: A trade command to secure and easier money/items exchange between players
+permissions:
+  trader.trade:
+    description: Gives whole access to trading
+    default: true
+commands:
+  trade:
+    usage: /trade <player>
+    description: Sends a trade request to another player
+    permission-message: "§cYou don't have permission"
+    permission: trader.trade
