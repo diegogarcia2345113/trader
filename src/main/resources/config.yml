@@ -1,3 +1,4 @@
 language: en # portuguese: pt, english: en
+economy-support: false # Needs a Vault-compatible economy plugin
 balance-multiplier: 1000 # How many numbers will the money go up or down
 balance-prefix: "$"

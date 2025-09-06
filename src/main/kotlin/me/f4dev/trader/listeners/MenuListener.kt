@@ -26,6 +26,8 @@ val sides = Pair(
 
 val trades = mutableSetOf<Pair<Player, Player>>();
 
+data class MutablePair<T1, T2>(var first: T1, var second: T2);
+
 class MenuListener : Listener {
   @EventHandler
   fun onInventoryClick(e: InventoryClickEvent) {
@@ -39,19 +41,23 @@ class MenuListener : Listener {
       val item = e.currentItem?.itemMeta?.displayName;
       val material = e.currentItem?.type;
       val players = e.viewers;
-      var balanceLeft = e.inventory.getItem(38)?.itemMeta?.displayName?.split(ConfigService.config.getString("balance-prefix")!!)?.last()?.trim()!!.toInt();
-      var balanceRight = e.inventory.getItem(42)?.itemMeta?.displayName?.split(ConfigService.config.getString("balance-prefix")!!)?.last()?.trim()!!.toInt();
+
+      var balanceLeft = e.inventory.getItem(38)?.itemMeta?.displayName?.split(ConfigService.config.getString("balance-prefix")!!)?.last()?.trim();
+      var balanceRight = e.inventory.getItem(42)?.itemMeta?.displayName?.split(ConfigService.config.getString("balance-prefix")!!)?.last()?.trim();
+
+      val balance = MutablePair(0, 0);
 
       when (material) {
         Material.GOLD_NUGGET -> {
-          e.isCancelled = true;
+          if (e.rawSlot == 38 && balanceLeft != null) {
+            e.isCancelled = true;
 
-          if (e.rawSlot == 38) {
-            balanceLeft = changeBalance(e, players, balanceLeft)
+            balance.first = changeBalance(e, players, balanceLeft.toInt());
 
-          } else if (e.rawSlot == 42) {
-            balanceRight = changeBalance(e, players, balanceRight)
+          } else if (e.rawSlot == 42 && balanceRight != null) {
+            e.isCancelled = true;
 
+            balance.second = changeBalance(e, players, balanceRight.toInt())
           }
         }
         else -> {}
@@ -59,9 +65,9 @@ class MenuListener : Listener {
 
       when (item) {
         " " -> e.isCancelled = true;
-        LocaleService.get(Locale.Cancel) -> cancelTrade(players, LocaleService.get(Locale.TradeCancelled));
-        LocaleService.get(Locale.Confirm) -> changeTradeStatus(e, players, e.rawSlot, Pair(balanceLeft, balanceRight));
-        LocaleService.get(Locale.Deny) -> changeTradeStatus(e, players, e.rawSlot, Pair(balanceLeft, balanceRight));
+        LocaleService.get(Locale.Cancel) -> cancelTrade(players);
+        LocaleService.get(Locale.Confirm) -> changeTradeStatus(e, players, e.rawSlot, balance);
+        LocaleService.get(Locale.Deny) -> changeTradeStatus(e, players, e.rawSlot, balance);
       }
 
       if (e.viewers.isEmpty()) return;
@@ -89,7 +95,7 @@ class MenuListener : Listener {
       val (left, right) = getItems(e.inventory);
 
       Bukkit.getScheduler().runTaskLater(ConfigService.plugin, Runnable {
-        cancelTrade(e.viewers, LocaleService.get(Locale.TradeCancelled));
+        cancelTrade(e.viewers);
 
       }, 1L);
 
@@ -103,7 +109,7 @@ class MenuListener : Listener {
     }
   }
 
-  fun changeTradeStatus(e: InventoryClickEvent, players: List<HumanEntity>, slot: Int, balance: Pair<Int, Int>) {
+  fun changeTradeStatus(e: InventoryClickEvent, players: List<HumanEntity>, slot: Int, balance: MutablePair<Int, Int>) {
     e.isCancelled = true;
 
     val status = e.inventory.getItem(slot)?.type == Material.LIME_STAINED_GLASS_PANE;
@@ -146,7 +152,7 @@ class MenuListener : Listener {
     return Pair(playerLeft, playerRight);
   }
 
-  fun confirmTrade(e: InventoryClickEvent, players: List<HumanEntity>, balance: Pair<Int, Int>) {
+  fun confirmTrade(e: InventoryClickEvent, players: List<HumanEntity>, balance: MutablePair<Int, Int>) {
     val (playerLeft, playerRight) = getItems(e.inventory);
 
     if (playerLeft.isEmpty() && playerRight.isEmpty() && balance.first == 0 && balance.second == 0) {
@@ -155,35 +161,37 @@ class MenuListener : Listener {
       return;
     }
 
-    val economy = VaultService.economy;
+    if (ConfigService.config.getBoolean("economy-support")) {
+      val economy = VaultService.economy;
 
-    if (economy.getBalance(players.first() as Player) >= balance.first) {
-      val amount = balance.first.toDouble();
+      if (economy.getBalance(players.first() as Player) >= balance.first) {
+        val amount = balance.first.toDouble();
 
-      economy.withdrawPlayer(players.first() as Player, amount);
-      economy.depositPlayer(players.last() as Player, amount);
+        economy.withdrawPlayer(players.first() as Player, amount);
+        economy.depositPlayer(players.last() as Player, amount);
 
-    } else {
-      cancelTrade(players, LocaleService.get(Locale.InsufficientBalance));
+      } else {
+        cancelTrade(players, LocaleService.get(Locale.InsufficientBalance));
 
-      return;
+        return;
+      }
+
+      if (economy.getBalance(players.last() as Player) >= balance.second) {
+        val amount = balance.second.toDouble();
+
+        economy.withdrawPlayer(players.last() as Player, amount);
+        economy.depositPlayer(players.first() as Player, amount);
+
+      } else {
+        cancelTrade(players, LocaleService.get(Locale.InsufficientBalance));
+
+        return;
+      }
     }
 
-    if (economy.getBalance(players.last() as Player) >= balance.second) {
-      val amount = balance.second.toDouble();
-
-      economy.withdrawPlayer(players.last() as Player, amount);
-      economy.depositPlayer(players.first() as Player, amount);
-
-    } else {
-      cancelTrade(players, LocaleService.get(Locale.InsufficientBalance));
-
-      return;
-    }
-
+    trades.add(Pair(e.viewers.first() as Player, e.viewers.last() as Player));
     playerLeft.forEach { players.last().inventory.addItem(it) }
     playerRight.forEach { players.first().inventory.addItem(it) }
-    trades.add(Pair(e.viewers.first() as Player, e.viewers.last() as Player));
 
     for (viewer in players.toList()) {
       if (viewer is Player) {
@@ -212,12 +220,12 @@ class MenuListener : Listener {
     return newBalance;
   }
 
-  fun cancelTrade(viewers: List<HumanEntity>, message: String) {
+  fun cancelTrade(viewers: List<HumanEntity>, message: String = LocaleService.get(Locale.TradeCancelled)) {
     for (viewer in viewers.toList()) {
       if (viewer is Player && viewer.openInventory.topInventory.type != InventoryType.PLAYER) {
         viewer.playSound(viewer.location, Sound.ENTITY_VILLAGER_NO, 1.0f, 1.0f);
 
-        viewer.sendMessage(LocaleService.get(Locale.TradeCancelled));
+        viewer.sendMessage(message);
 
         viewer.closeInventory();
       };

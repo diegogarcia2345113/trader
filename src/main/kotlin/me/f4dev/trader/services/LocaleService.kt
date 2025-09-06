@@ -16,7 +16,6 @@ sealed class Locale(val key: String) {
   data object MouseLeft: Locale("left-button");
   data object MouseRight: Locale("right-button");
   data object EmptyTrade: Locale("empty-trade");
-  data object DisablingPlugin: Locale("disabling-plugin");
   data object InsufficientBalance: Locale("insufficient-balance");
   data object Usage: Locale("usage");
   data object Message: Locale("message");

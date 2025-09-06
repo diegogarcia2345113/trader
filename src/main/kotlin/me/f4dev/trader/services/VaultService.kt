@@ -14,8 +14,8 @@ object VaultService {
       economy = vaultEconomy.provider;
 
     } else {
-      plugin.logger.severe(LocaleService.get(Locale.DisablingPlugin));
-      plugin.server.pluginManager.disablePlugin(plugin);
+      plugin.config.set("balance-support", false);
+      plugin.logger.severe("Vault or a compatible economy plugin not found, economy support has been disabled.");
 
       return;
     }

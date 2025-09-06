@@ -10,8 +10,8 @@ import org.bukkit.plugin.java.JavaPlugin
 class Trader : JavaPlugin() {
   override fun onLoad() {
     if (server.pluginManager.getPlugin("Vault") == null) {
-      logger.severe("Vault is not installed, disabling...");
-      server.pluginManager.disablePlugin(this);
+      config.set("economy-support", false);
+      logger.severe("Vault or a compatible economy plugin not found, economy support has been disabled.");
 
       return;
     }

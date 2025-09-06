@@ -18,7 +18,7 @@ fun createTradeMenu(): Inventory {
 }
 
 fun createLine(menu: Inventory, iter: Int, initialPosition: Int) {
-  val pane = ItemStack(Material.LIGHT_GRAY_STAINED_GLASS_PANE, 1);
+  val pane = ItemStack(Material.BLACK_STAINED_GLASS_PANE, 1);
   val paneMeta = pane.itemMeta;
 
   paneMeta?.setDisplayName(" ");
@@ -59,13 +59,23 @@ fun createFunctionsLine(menu: Inventory, initialPosition: Int) {
   paneMeta?.setDisplayName(" ");
   pane.itemMeta = paneMeta;
 
+  val blackPane = ItemStack(Material.BLACK_STAINED_GLASS_PANE, 1);
+  blackPane.itemMeta = paneMeta;
+
+  if (ConfigService.config.getBoolean("balance-support")) {
+    menu.setItem(initialPosition + 2, coin);
+    menu.setItem(initialPosition + 6, coin);
+
+  } else {
+    menu.setItem(initialPosition + 2, pane);
+    menu.setItem(initialPosition + 6, pane);
+  }
+
   menu.setItem(initialPosition, confirmPane);
   menu.setItem(initialPosition + 1, pane);
-  menu.setItem(initialPosition + 2, coin);
   menu.setItem(initialPosition + 3, pane);
-  menu.setItem(initialPosition + 4, pane);
+  menu.setItem(initialPosition + 4, blackPane);
   menu.setItem(initialPosition + 5, pane);
-  menu.setItem(initialPosition + 6, coin);
   menu.setItem(initialPosition + 7, pane);
   menu.setItem(initialPosition + 8, confirmPane);
 }
