@@ -3,6 +3,7 @@ version: '1.0.0'
 main: me.f4dev.trader.Trader
 api-version: '1.21'
 authors: [ imf4ll ]
+depend: [ Vault ]
 description: A trade command to secure and easier money/items exchange between players
 permissions:
   trader.trade:

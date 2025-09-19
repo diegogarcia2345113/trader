@@ -9,7 +9,7 @@
     <version>1.0.0</version>
     <packaging>jar</packaging>
 
-    <name>trader</name>
+    <name>Trader</name>
 
     <properties>
         <java.version>21</java.version>
