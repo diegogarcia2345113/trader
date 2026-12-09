@@ -1,3 +1,4 @@
+
 package me.f4dev.trader.listeners
 
 import me.f4dev.trader.services.ConfigService
@@ -11,224 +12,431 @@ import org.bukkit.entity.HumanEntity
 import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
 import org.bukkit.event.Listener
-import org.bukkit.event.inventory.ClickType
 import org.bukkit.event.inventory.InventoryClickEvent
 import org.bukkit.event.inventory.InventoryCloseEvent
 import org.bukkit.event.inventory.InventoryDragEvent
-import org.bukkit.event.inventory.InventoryType
 import org.bukkit.inventory.Inventory
 import org.bukkit.inventory.ItemStack
+import org.bukkit.scheduler.BukkitTask
+import java.util.UUID
 
-val sides = Pair(
-  listOf(0, 1, 2, 3, 9, 10, 11, 12, 18, 19, 20, 21, 27, 28, 29, 30),
-  listOf(5, 6, 7, 8, 14, 15, 16, 17, 23, 24, 25, 26, 32, 33, 34, 35)
-);
+private val leftSlots = listOf(
+    0, 1, 2, 3, 9, 10, 11, 12,
+    18, 19, 20, 21, 27, 28, 29, 30
+)
 
-val trades = mutableSetOf<Pair<Player, Player>>();
+private val rightSlots = listOf(
+    5, 6, 7, 8, 14, 15, 16, 17,
+    23, 24, 25, 26, 32, 33, 34, 35
+)
 
-data class MutablePair<T1, T2>(var first: T1, var second: T2);
+private enum class TradeState {
+    OPEN, COUNTDOWN, COMPLETED, CANCELLED
+}
+
+private class TradeSession(
+    val inventory: Inventory,
+    val left: Player,
+    val right: Player
+) {
+    var state = TradeState.OPEN
+    var task: BukkitTask? = null
+}
 
 class MenuListener : Listener {
-  @EventHandler
-  fun onInventoryClick(e: InventoryClickEvent) {
-    if (e.view.title.startsWith(LocaleService.get(Locale.Trading))) {
-      if (e.isShiftClick) {
-        e.isCancelled = true;
 
-        return;
-      }
+    private val sessions = mutableMapOf<Inventory, TradeSession>()
 
-      val item = e.currentItem?.itemMeta?.displayName;
-      val material = e.currentItem?.type;
-      val players = e.viewers;
+    private fun getSession(
+        inventory: Inventory,
+        viewers: List<HumanEntity>
+    ): TradeSession? {
+        sessions[inventory]?.let { return it }
 
-      var balanceLeft = e.inventory.getItem(38)?.itemMeta?.displayName?.split(ConfigService.config.getString("balance-prefix")!!)?.last()?.trim();
-      var balanceRight = e.inventory.getItem(42)?.itemMeta?.displayName?.split(ConfigService.config.getString("balance-prefix")!!)?.last()?.trim();
+        val players = viewers.filterIsInstance<Player>()
+        if (players.size < 2) return null
 
-      val balance = MutablePair(0, 0);
+        val session = TradeSession(
+            inventory,
+            players.first(),
+            players.last()
+        )
 
-      when (material) {
-        Material.GOLD_NUGGET -> {
-          if (e.rawSlot == 38 && balanceLeft != null) {
-            e.isCancelled = true;
+        sessions[inventory] = session
+        return session
+    }
 
-            balance.first = changeBalance(e, players, balanceLeft.toInt());
+    @EventHandler
+    fun onInventoryClick(e: InventoryClickEvent) {
+        if (!e.view.title.startsWith(LocaleService.get(Locale.Trading))) return
+        if (e.rawSlot < 0) return
 
-          } else if (e.rawSlot == 42 && balanceRight != null) {
-            e.isCancelled = true;
+        val session = getSession(e.inventory, e.viewers)
 
-            balance.second = changeBalance(e, players, balanceRight.toInt())
-          }
+        if (session == null) {
+            e.isCancelled = true
+            return
         }
-        else -> {}
-      }
 
-      when (item) {
-        " " -> e.isCancelled = true;
-        LocaleService.get(Locale.Cancel) -> cancelTrade(players);
-        LocaleService.get(Locale.Confirm) -> changeTradeStatus(e, players, e.rawSlot, balance);
-        LocaleService.get(Locale.Deny) -> changeTradeStatus(e, players, e.rawSlot, balance);
-      }
+        val item = e.currentItem
+        val name = item?.itemMeta?.displayName
 
-      if (e.viewers.isEmpty()) return;
+        if (session.state != TradeState.OPEN) {
+            e.isCancelled = true
 
-      if (e.viewers.last().name == e.view.player.name && sides.first.contains(e.rawSlot)) {
-        e.isCancelled = true;
+            if (name == LocaleService.get(Locale.Cancel)) {
+                cancelSession(session)
+            }
 
-      } else if (e.viewers.first().name == e.view.player.name && sides.second.contains(e.rawSlot)) {
-        e.isCancelled = true;
+            return
+        }
 
-      }
-    }
-  }
+        if (e.rawSlot >= e.inventory.size) return
 
-  @EventHandler
-  fun onInventoryDrag(e: InventoryDragEvent) {
-    e.isCancelled = true;
-  }
+        if (e.isShiftClick) {
+            e.isCancelled = true
+            return
+        }
 
-  @EventHandler
-  fun onInventoryClose(e: InventoryCloseEvent) {
-    if (e.view.title.startsWith(LocaleService.get(Locale.Trading))) {
-      if (e.viewers.size < 2) return;
+        if (name == " ") {
+            e.isCancelled = true
+            return
+        }
 
-      val (left, right) = getItems(e.inventory);
+        if (name == LocaleService.get(Locale.Cancel)) {
+            e.isCancelled = true
+            cancelSession(session)
+            return
+        }
 
-      Bukkit.getScheduler().runTaskLater(ConfigService.plugin, Runnable {
-        cancelTrade(e.viewers);
+        if (name == LocaleService.get(Locale.Confirm) ||
+            name == LocaleService.get(Locale.Deny)
+        ) {
+            e.isCancelled = true
+            changeTradeStatus(e, session)
+            return
+        }
 
-      }, 1L);
+        if (item?.type == Material.GOLD_NUGGET) {
+            e.isCancelled = true
+            changeBalance(e, session)
+            return
+        }
 
-      val players = trades.firstOrNull() { it.first == e.player || it.second == e.player };
+        if (session.left.uniqueId == e.whoClicked.uniqueId &&
+            rightSlots.contains(e.rawSlot)
+        ) {
+            e.isCancelled = true
+        }
 
-      if (players == null) {
-        left.forEach { e.viewers.first().inventory.addItem(it) };
-        right.forEach { e.viewers.last().inventory.addItem(it) };
-
-      } else trades.remove(players);
-    }
-  }
-
-  fun changeTradeStatus(e: InventoryClickEvent, players: List<HumanEntity>, slot: Int, balance: MutablePair<Int, Int>) {
-    e.isCancelled = true;
-
-    val status = e.inventory.getItem(slot)?.type == Material.LIME_STAINED_GLASS_PANE;
-
-    val pane = if (status) ItemStack(Material.RED_STAINED_GLASS_PANE, 1) else ItemStack(Material.LIME_STAINED_GLASS_PANE);
-    val paneMeta = pane.itemMeta;
-
-    paneMeta?.setDisplayName(if (status) LocaleService.get(Locale.Confirm) else LocaleService.get(Locale.Deny));
-    pane.itemMeta = paneMeta;
-
-    if (e.rawSlot == 36 && players.first().name == e.view.player.name) {
-      e.inventory.setItem(36, pane);
-
-    } else if (e.rawSlot == 44 && players.last().name == e.view.player.name) {
-      e.inventory.setItem(44, pane);
-
+        if (session.right.uniqueId == e.whoClicked.uniqueId &&
+            leftSlots.contains(e.rawSlot)
+        ) {
+            e.isCancelled = true
+        }
     }
 
-    if (e.inventory.getItem(36)?.type == Material.LIME_STAINED_GLASS_PANE && e.inventory.getItem(44)?.type == Material.LIME_STAINED_GLASS_PANE) {
-      confirmTrade(e, players, balance);
-    }
-  }
-
-  fun getItems(inventory: Inventory): Pair<MutableList<ItemStack>, MutableList<ItemStack>> {
-    val playerLeft = mutableListOf<ItemStack>();
-    val playerRight = mutableListOf<ItemStack>();
-
-    for (i in sides.first) {
-      val item = inventory.getItem(i);
-
-      if (item != null) playerLeft.add(item);
+    @EventHandler
+    fun onInventoryDrag(e: InventoryDragEvent) {
+        if (e.view.title.startsWith(LocaleService.get(Locale.Trading))) {
+            e.isCancelled = true
+        }
     }
 
-    for (i in sides.second) {
-      val item = inventory.getItem(i);
+    @EventHandler
+    fun onInventoryClose(e: InventoryCloseEvent) {
+        val inventory = e.view.topInventory
+        val session = sessions[inventory] ?: return
 
-      if (item != null) playerRight.add(item);
+        if (session.state == TradeState.COMPLETED ||
+            session.state == TradeState.CANCELLED
+        ) {
+            return
+        }
+
+        cancelSession(session)
     }
 
-    return Pair(playerLeft, playerRight);
-  }
+    private fun changeTradeStatus(
+        e: InventoryClickEvent,
+        session: TradeSession
+    ) {
+        val player = e.whoClicked
+        val slot = e.rawSlot
 
-  fun confirmTrade(e: InventoryClickEvent, players: List<HumanEntity>, balance: MutablePair<Int, Int>) {
-    val (playerLeft, playerRight) = getItems(e.inventory);
+        val isLeft = player.uniqueId == session.left.uniqueId
+        val isRight = player.uniqueId == session.right.uniqueId
 
-    if (playerLeft.isEmpty() && playerRight.isEmpty() && balance.first == 0 && balance.second == 0) {
-      cancelTrade(players, LocaleService.get(Locale.EmptyTrade));
+        if ((!isLeft || slot != 36) && (!isRight || slot != 44)) return
 
-      return;
+        val status = e.inventory.getItem(slot)?.type ==
+            Material.LIME_STAINED_GLASS_PANE
+
+        val pane = ItemStack(
+            if (status) Material.RED_STAINED_GLASS_PANE
+            else Material.LIME_STAINED_GLASS_PANE
+        )
+
+        val meta = pane.itemMeta
+        meta?.setDisplayName(
+            if (status) LocaleService.get(Locale.Confirm)
+            else LocaleService.get(Locale.Deny)
+        )
+        pane.itemMeta = meta
+
+        e.inventory.setItem(slot, pane)
+
+        if (e.inventory.getItem(36)?.type ==
+                Material.LIME_STAINED_GLASS_PANE &&
+            e.inventory.getItem(44)?.type ==
+                Material.LIME_STAINED_GLASS_PANE
+        ) {
+            startCountdown(session)
+        }
     }
 
-    if (ConfigService.config.getBoolean("economy-support")) {
-      val economy = VaultService.economy;
+    private fun startCountdown(session: TradeSession) {
+        if (session.state != TradeState.OPEN) return
 
-      if (economy.getBalance(players.first() as Player) >= balance.first) {
-        val amount = balance.first.toDouble();
+        val (leftItems, rightItems) = getItems(session.inventory)
+        val leftBalance = getBalance(session.inventory, 38)
+        val rightBalance = getBalance(session.inventory, 42)
 
-        economy.withdrawPlayer(players.first() as Player, amount);
-        economy.depositPlayer(players.last() as Player, amount);
+        if (leftItems.isEmpty() && rightItems.isEmpty() &&
+            leftBalance == 0 && rightBalance == 0
+        ) {
+            cancelSession(
+                session,
+                LocaleService.get(Locale.EmptyTrade)
+            )
+            return
+        }
 
-      } else {
-        cancelTrade(players, LocaleService.get(Locale.InsufficientBalance));
+        session.state = TradeState.COUNTDOWN
 
-        return;
-      }
+        session.left.sendMessage("§eIntercambio: completando en 3 segundos...")
+        session.right.sendMessage("§eIntercambio: completando en 3 segundos...")
 
-      if (economy.getBalance(players.last() as Player) >= balance.second) {
-        val amount = balance.second.toDouble();
-
-        economy.withdrawPlayer(players.last() as Player, amount);
-        economy.depositPlayer(players.first() as Player, amount);
-
-      } else {
-        cancelTrade(players, LocaleService.get(Locale.InsufficientBalance));
-
-        return;
-      }
+        session.task = Bukkit.getScheduler().runTaskLater(
+            ConfigService.plugin,
+            Runnable {
+                completeTrade(session)
+            },
+            60L
+        )
     }
 
-    trades.add(Pair(e.viewers.first() as Player, e.viewers.last() as Player));
-    playerLeft.forEach { players.last().inventory.addItem(it) }
-    playerRight.forEach { players.first().inventory.addItem(it) }
+    private fun completeTrade(session: TradeSession) {
+        if (session.state != TradeState.COUNTDOWN) return
 
-    for (viewer in players.toList()) {
-      if (viewer is Player) {
-        viewer.playSound(viewer.location, Sound.ENTITY_VILLAGER_TRADE, 1.0f, 1.0f);
+        val left = Bukkit.getPlayer(session.left.uniqueId)
+        val right = Bukkit.getPlayer(session.right.uniqueId)
 
-        viewer.sendMessage(LocaleService.get(Locale.SuccessfulTrade));
+        if (left == null || right == null ||
+            !left.isOnline || !right.isOnline ||
+            left.openInventory.topInventory != session.inventory ||
+            right.openInventory.topInventory != session.inventory
+        ) {
+            cancelSession(session)
+            return
+        }
 
-        viewer.closeInventory();
-      }
+        if (session.inventory.getItem(36)?.type !=
+                Material.LIME_STAINED_GLASS_PANE ||
+            session.inventory.getItem(44)?.type !=
+                Material.LIME_STAINED_GLASS_PANE
+        ) {
+            cancelSession(session)
+            return
+        }
+
+        val leftBalance = getBalance(session.inventory, 38)
+        val rightBalance = getBalance(session.inventory, 42)
+
+        if (ConfigService.config.getBoolean("economy-support")) {
+            val economy = VaultService.economy
+
+            if (economy.getBalance(left) < leftBalance ||
+                economy.getBalance(right) < rightBalance
+            ) {
+                cancelSession(
+                    session,
+                    LocaleService.get(Locale.InsufficientBalance)
+                )
+                return
+            }
+
+            val leftWithdraw = economy.withdrawPlayer(
+                left, leftBalance.toDouble()
+            )
+
+            if (!leftWithdraw.transactionSuccess()) {
+                cancelSession(
+                    session,
+                    LocaleService.get(Locale.InsufficientBalance)
+                )
+                return
+            }
+
+            val rightWithdraw = economy.withdrawPlayer(
+                right, rightBalance.toDouble()
+            )
+
+            if (!rightWithdraw.transactionSuccess()) {
+                economy.depositPlayer(left, leftBalance.toDouble())
+                cancelSession(
+                    session,
+                    LocaleService.get(Locale.InsufficientBalance)
+                )
+                return
+            }
+
+            val rightDeposit = economy.depositPlayer(
+                right, leftBalance.toDouble()
+            )
+
+            val leftDeposit = economy.depositPlayer(
+                left, rightBalance.toDouble()
+            )
+
+            if (!rightDeposit.transactionSuccess() ||
+                !leftDeposit.transactionSuccess()
+            ) {
+                economy.withdrawPlayer(right, leftBalance.toDouble())
+                economy.withdrawPlayer(left, rightBalance.toDouble())
+                economy.depositPlayer(left, leftBalance.toDouble())
+                economy.depositPlayer(right, rightBalance.toDouble())
+
+                cancelSession(session)
+                return
+            }
+        }
+
+        val (leftItems, rightItems) = getItems(session.inventory)
+
+        leftSlots.forEach { session.inventory.setItem(it, null) }
+        rightSlots.forEach { session.inventory.setItem(it, null) }
+
+        session.state = TradeState.COMPLETED
+        session.task?.cancel()
+        sessions.remove(session.inventory)
+
+        giveItems(right, leftItems)
+        giveItems(left, rightItems)
+
+        for (player in listOf(left, right)) {
+            player.playSound(
+                player.location,
+                Sound.ENTITY_VILLAGER_TRADE,
+                1.0f,
+                1.0f
+            )
+            player.sendMessage(
+                LocaleService.get(Locale.SuccessfulTrade)
+            )
+            player.closeInventory()
+        }
     }
-  }
 
-  fun changeBalance(e: InventoryClickEvent, players: List<HumanEntity>, balance: Int): Int {
-    if (e.rawSlot == 38 && players.last().name == e.view.player.name || e.rawSlot == 42 && players.first().name == e.view.player.name) return balance;
-    if (e.click == ClickType.DOUBLE_CLICK) return balance;
+    private fun getItems(
+        inventory: Inventory
+    ): Pair<MutableList<ItemStack>, MutableList<ItemStack>> {
+        val left = mutableListOf<ItemStack>()
+        val right = mutableListOf<ItemStack>()
 
-    val meta = e.currentItem?.itemMeta;
-    var newBalance = balance;
+        for (slot in leftSlots) {
+            inventory.getItem(slot)?.let { left.add(it.clone()) }
+        }
 
-    if (e.isLeftClick && balance > 0) newBalance = balance - ConfigService.config.getInt("balance-multiplier");
-    else if (e.isRightClick) newBalance = balance + ConfigService.config.getInt("balance-multiplier");
+        for (slot in rightSlots) {
+            inventory.getItem(slot)?.let { right.add(it.clone()) }
+        }
 
-    meta?.setDisplayName("${ LocaleService.get(Locale.Money) } ${ ConfigService.config.getString("balance-prefix") } $newBalance");
-    e.currentItem?.itemMeta = meta;
-
-    return newBalance;
-  }
-
-  fun cancelTrade(viewers: List<HumanEntity>, message: String = LocaleService.get(Locale.TradeCancelled)) {
-    for (viewer in viewers.toList()) {
-      if (viewer is Player && viewer.openInventory.topInventory.type != InventoryType.PLAYER) {
-        viewer.playSound(viewer.location, Sound.ENTITY_VILLAGER_NO, 1.0f, 1.0f);
-
-        viewer.sendMessage(message);
-
-        viewer.closeInventory();
-      };
+        return Pair(left, right)
     }
-  }
+
+    private fun getBalance(inventory: Inventory, slot: Int): Int {
+        val prefix = ConfigService.config.getString("balance-prefix") ?: "$"
+        val name = inventory.getItem(slot)?.itemMeta?.displayName ?: return 0
+
+        return name.substringAfter(prefix, "0").trim().toIntOrNull() ?: 0
+    }
+
+    private fun changeBalance(
+        e: InventoryClickEvent,
+        session: TradeSession
+    ) {
+        val player = e.whoClicked
+        val slot = e.rawSlot
+
+        if (e.click == org.bukkit.event.inventory.ClickType.DOUBLE_CLICK) return
+
+        if (slot == 38 && player.uniqueId != session.left.uniqueId) return
+        if (slot == 42 && player.uniqueId != session.right.uniqueId) return
+
+        val current = getBalance(e.inventory, slot)
+        val multiplier = ConfigService.config.getInt("balance-multiplier")
+
+        var updated = current
+
+        if (e.isLeftClick && current > 0) {
+            updated = (current - multiplier).coerceAtLeast(0)
+        } else if (e.isRightClick) {
+            updated = current + multiplier
+        }
+
+        val meta = e.currentItem?.itemMeta
+        meta?.setDisplayName(
+            "${LocaleService.get(Locale.Money)} " +
+                "${ConfigService.config.getString("balance-prefix")} $updated"
+        )
+        e.currentItem?.itemMeta = meta
+    }
+
+    private fun giveItems(player: Player, items: List<ItemStack>) {
+        for (item in items) {
+            val leftovers = player.inventory.addItem(item)
+
+            leftovers.values.forEach {
+                player.world.dropItemNaturally(player.location, it)
+            }
+        }
+    }
+
+    private fun cancelSession(
+        session: TradeSession,
+        message: String = LocaleService.get(Locale.TradeCancelled)
+    ) {
+        if (session.state == TradeState.COMPLETED ||
+            session.state == TradeState.CANCELLED
+        ) return
+
+        session.state = TradeState.CANCELLED
+        session.task?.cancel()
+        sessions.remove(session.inventory)
+
+        val (leftItems, rightItems) = getItems(session.inventory)
+
+        leftSlots.forEach { session.inventory.setItem(it, null) }
+        rightSlots.forEach { session.inventory.setItem(it, null) }
+
+        if (session.left.isOnline) giveItems(session.left, leftItems)
+        if (session.right.isOnline) giveItems(session.right, rightItems)
+
+        for (player in listOf(session.left, session.right)) {
+            if (player.isOnline) {
+                player.playSound(
+                    player.location,
+                    Sound.ENTITY_VILLAGER_NO,
+                    1.0f,
+                    1.0f
+                )
+                player.sendMessage(message)
+
+                if (player.openInventory.topInventory == session.inventory) {
+                    player.closeInventory()
+                }
+            }
+        }
+    }
 }
