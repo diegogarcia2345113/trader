@@ -1,3 +1,4 @@
+
 package me.f4dev.trader.commands
 
 import me.f4dev.trader.gui.createTradeMenu
@@ -8,83 +9,157 @@ import org.bukkit.command.Command
 import org.bukkit.command.CommandExecutor
 import org.bukkit.command.CommandSender
 import org.bukkit.entity.Player
+import org.bukkit.event.EventHandler
+import org.bukkit.event.Listener
+import org.bukkit.event.player.PlayerInteractEntityEvent
+import org.bukkit.inventory.EquipmentSlot
 import org.bukkit.inventory.Inventory
 import org.bukkit.plugin.java.JavaPlugin
 import java.util.UUID
 
-val tradeRequests = mutableSetOf<Triple<UUID, UUID, Inventory>>();
+val tradeRequests = mutableSetOf<Triple<UUID, UUID, Inventory>>()
 
-class TradeCommand(private val plugin: JavaPlugin) : CommandExecutor {
-  override fun onCommand(sender: CommandSender, command: Command, label: String, args: Array<out String?>): Boolean {
-    if (sender !is Player || !sender.hasPermission("trader.trade")) {
-      sender.sendMessage(LocaleService.get(Locale.NoPermission));
+class TradeCommand(private val plugin: JavaPlugin) : CommandExecutor, Listener {
 
-      return true
+    override fun onCommand(
+        sender: CommandSender,
+        command: Command,
+        label: String,
+        args: Array<out String?>
+    ): Boolean {
+        if (sender !is Player || !sender.hasPermission("trader.trade")) {
+            sender.sendMessage(LocaleService.get(Locale.NoPermission))
+            return true
+        }
+
+        if (args.isEmpty()) {
+            sender.sendMessage(LocaleService.get(Locale.Usage))
+            return true
+        }
+
+        when (args[0]?.lowercase()) {
+            "a" -> {
+                acceptRequest(sender)
+                return true
+            }
+            "d" -> {
+                denyRequest(sender)
+                return true
+            }
+        }
+
+        val target = Bukkit.getPlayer(args[0] ?: "")
+        if (target == null) {
+            sender.sendMessage(LocaleService.get(Locale.PlayerOffline))
+            return true
+        }
+
+        sendRequest(sender, target)
+        return true
     }
 
-    if (args.isEmpty()) {
-      sender.sendMessage(LocaleService.get(Locale.Usage));
+    @EventHandler
+    fun onPlayerInteractEntity(event: PlayerInteractEntityEvent) {
+        if (event.hand != EquipmentSlot.HAND) return
+        if (!event.player.isSneaking) return
 
-      return true;
+        val target = event.rightClicked as? Player ?: return
+        val sender = event.player
+
+        event.isCancelled = true
+
+        if (!sender.hasPermission("trader.trade")) {
+            sender.sendMessage(LocaleService.get(Locale.NoPermission))
+            return
+        }
+
+        val incoming = tradeRequests.firstOrNull {
+            it.first == target.uniqueId && it.second == sender.uniqueId
+        }
+
+        if (incoming != null) {
+            acceptRequest(sender)
+        } else {
+            sendRequest(sender, target)
+        }
     }
 
-    if (args[0] == "a" || args[0] == "d") {
-      val tradeRequest = tradeRequests.firstOrNull() { it.second == sender.uniqueId }
+    private fun sendRequest(sender: Player, target: Player) {
+        if (sender.uniqueId == target.uniqueId) {
+            sender.sendMessage(LocaleService.get(Locale.SelfTrade))
+            return
+        }
 
-      if (tradeRequest != null) {
-        tradeRequests.remove(tradeRequest);
+        if (tradeRequests.any {
+                it.first == sender.uniqueId && it.second == target.uniqueId
+            }) {
+            sender.sendMessage(LocaleService.get(Locale.TradeRequest))
+            return
+        }
 
-        val inventory = tradeRequest.third;
-        val player = Bukkit.getPlayer(tradeRequest.first);
+        val previousRequests = tradeRequests.filter {
+            it.first == sender.uniqueId || it.second == sender.uniqueId
+        }
+        tradeRequests.removeAll(previousRequests.toSet())
 
-        player?.openInventory(inventory);
-        sender.openInventory(inventory);
+        val request = Triple(sender.uniqueId, target.uniqueId, createTradeMenu())
+        tradeRequests.add(request)
 
-      } else {
-        sender.sendMessage(LocaleService.get(Locale.NoTrade));
+        sender.sendMessage(LocaleService.get(Locale.TradeRequest))
+        target.sendMessage(
+            LocaleService.get(Locale.Message).replace("%PLAYER%", sender.name)
+        )
 
-      }
-
-      return true;
+        Bukkit.getScheduler().runTaskLater(plugin, Runnable {
+            if (tradeRequests.remove(request)) {
+                if (sender.isOnline) {
+                    sender.sendMessage(LocaleService.get(Locale.TradeNotAccepted))
+                }
+                if (target.isOnline) {
+                    target.sendMessage(LocaleService.get(Locale.TradeNotAccepted))
+                }
+            }
+        }, 20L * 60L)
     }
 
-    val player = Bukkit.getPlayer(args[0]!!);
+    private fun acceptRequest(receiver: Player) {
+        val request = tradeRequests.firstOrNull {
+            it.second == receiver.uniqueId
+        }
 
-    if (player == null) {
-      sender.sendMessage(LocaleService.get(Locale.PlayerOffline));
+        if (request == null) {
+            receiver.sendMessage(LocaleService.get(Locale.NoTrade))
+            return
+        }
 
-      return true;
+        val requester = Bukkit.getPlayer(request.first)
+        if (requester == null) {
+            tradeRequests.remove(request)
+            receiver.sendMessage(LocaleService.get(Locale.PlayerOffline))
+            return
+        }
+
+        tradeRequests.remove(request)
+
+        requester.openInventory(request.third)
+        receiver.openInventory(request.third)
     }
 
-    if (player == sender) {
-      sender.sendMessage(LocaleService.get(Locale.SelfTrade))
+    private fun denyRequest(receiver: Player) {
+        val request = tradeRequests.firstOrNull {
+            it.second == receiver.uniqueId
+        }
 
-      return true;
+        if (request == null) {
+            receiver.sendMessage(LocaleService.get(Locale.NoTrade))
+            return
+        }
+
+        tradeRequests.remove(request)
+
+        receiver.sendMessage(LocaleService.get(Locale.TradeCancelled))
+        Bukkit.getPlayer(request.first)?.sendMessage(
+            LocaleService.get(Locale.TradeCancelled)
+        )
     }
-
-    val previousRequests = tradeRequests.filter { it.first == sender.uniqueId || it.second == sender.uniqueId };
-
-    if (previousRequests.isNotEmpty()) {
-      previousRequests.forEach { tradeRequests.remove(it) };
-
-    }
-
-    sender.sendMessage(LocaleService.get(Locale.TradeRequest));
-    player.sendMessage(LocaleService.get(Locale.Message).replace("%PLAYER%", sender.name));
-
-    val tradeRequest = Triple(sender.uniqueId, player.uniqueId, createTradeMenu());
-
-    tradeRequests.add(tradeRequest);
-
-    Bukkit.getScheduler().runTaskLater(plugin, Runnable {
-      if (tradeRequests.firstOrNull() { it == tradeRequest } != null) {
-        sender.sendMessage(LocaleService.get(Locale.TradeNotAccepted));
-
-        tradeRequests.remove(tradeRequest);
-      }
-
-    }, 20 * 60L);
-
-    return true;
-  }
 }
